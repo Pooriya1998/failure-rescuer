@@ -1,0 +1,93 @@
+name: Hotel Search Pipeline
+
+on:
+  push:
+    branches:
+      - '**'
+
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      run_e2e: ${{ steps.check.outputs.run_e2e }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate version
+        id: version
+        run: |
+          SHORT_SHA=$(git rev-parse --short "$GITHUB_SHA")
+          VERSION="1.0.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Check E2E
+        id: check
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [[ "$COMMIT_MESSAGE" == *"[skip e2e]"* ]]; then
+            echo "run_e2e=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+          fi
+    
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.run_e2e == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start test database
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-db"
+          echo "Started test database for $VERSION"
+      
+      - name: Run tests
+        run: bash tests/run.sh
+
+      - name: Clean up test database
+        if: always()
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          rm -rf "$RUNNER_TEMP/test-db"
+          echo "Cleaned up test database for $VERSION"
+
+  report:
+    needs: [prepare, test]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write report
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RUN_E2E: ${{ needs.prepare.outputs.run_e2e }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          {
+            echo "## Pipeline report for $VERSION"
+            echo ""
+            echo "- run_e2e: $RUN_E2E"
+            echo ""
+            echo "| Job | Result |"
+            echo "| --- | --- |"
+            echo "| prepare | $PREPARE_RESULT |"
+            echo "| test | $TEST_RESULT |"
+          } | tee report.md >> "$GITHUB_STEP_SUMMARY"
+      
+      - name: Upload report
+        uses: actions/upload-artifact@v7
+        with:
+          name: pipeline-report
+          path: report.md
